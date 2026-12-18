@@ -1,0 +1,4 @@
+[app]
+id = "NIHONIUM"
+entry = "main.c"
+links = []

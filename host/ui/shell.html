@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Nihonium Browser</title>
+<style>/*style.css*/</style>
+<body>
+<header>
+  <nav id="strip">
+    <div id="brand" title="Nihonium Browser"></div>
+    <div id="tabs"></div>
+    <button id="new" data-i="plus" title="新しいタブ (Ctrl+T)"></button>
+    <button id="tablist" data-i="down" title="タブの一覧"></button>
+  </nav>
+  <nav id="tools">
+    <button id="back" data-i="back" title="戻る"></button>
+    <button id="forward" data-i="forward" title="進む"></button>
+    <button id="reload" data-i="reload" title="再読み込み (Ctrl+R)"></button>
+    <button id="home" data-i="home" title="ホーム"></button>
+    <form id="address">
+      <label for="url" id="status"></label>
+      <input id="url" placeholder="検索または URL を入力" aria-label="アドレスバー" spellcheck="false" autocomplete="off" maxlength="4096">
+      <button type="button" id="star" data-i="star" title="ブックマークに追加 (Ctrl+D)"></button>
+    </form>
+    <button id="bookmarks" data-i="book" title="ブックマーク"></button>
+    <button id="history" data-i="clock" title="履歴"></button>
+    <span class="separator"></span>
+    <button id="menu" data-i="menu" title="メニュー"></button>
+  </nav>
+</header>
+<main>
+  <canvas id="landscape"></canvas>
+  <section id="center">
+    <h1><span id="logo"></span>Nihonium</h1>
+    <form id="search">
+      <label for="query" data-i="search"></label>
+      <input id="query" placeholder="ウェブを検索、または URL を入力" aria-label="ウェブ検索" autocomplete="off" maxlength="4096">
+      <button data-i="right" title="検索"></button>
+    </form>
+    <div id="shortcuts"></div>
+  </section>
+  <footer>
+    <div class="altos"><svg viewBox="0 0 32 24" width="30" fill="currentColor"><path d="M0 23 14 1h5L5 23z M9 23 20 6l12 17h-6l-6-9-6 9z"/></svg>ALTOS</div>
+    <button id="customize"><span data-i="edit"></span>カスタマイズ</button>
+  </footer>
+</main>
+<div id="loading" hidden>読み込み中…</div>
+<section id="error" hidden>
+  <span data-i="globe"></span><h2></h2>
+  <p>アドレスとネットワーク接続を確認してください。</p>
+  <div><button id="retry" class="primary">再試行</button> <button id="goHome">ホームに戻る</button></div>
+</section>
+<aside id="overlay" hidden>
+  <div id="panel" role="dialog" aria-modal="true">
+    <div id="panelTop"><h2></h2><button id="dismiss" data-i="close" title="閉じる"></button></div>
+    <div id="contents"></div>
+  </div>
+</aside>
+<div id="notice" hidden></div>
+<script>/*landscape.js*/</script>
+<script>/*shell.js*/</script>
+</body>
+</html>
