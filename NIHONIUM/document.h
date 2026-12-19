@@ -1,5 +1,6 @@
 #ifndef NH_DOCUMENT_H
 #define NH_DOCUMENT_H
+#include "color.h"
 // Layout for the limited text view. HTML tokenization itself runs in Blink.
 static unsigned advance(uint16_t c) { return c < 128 ? 5 : 9; }
 struct Document {
@@ -7,13 +8,19 @@ struct Document {
         uint16_t ch;
         uint8_t link, style;
     };
-    static constexpr int capacity = 19000, limit = 1536;
+#ifdef NH_TLS
+    static constexpr int capacity = 4096, limit = 512, link_limit = 16;
+#else
+    static constexpr int capacity = 19000, limit = 1536, link_limit = 32;
+#endif
+    TextColors colors;
     Cell cells[capacity];
     uint16_t start[limit + 1];
-    char href[32][URL_SIZE];
+    char href[link_limit][URL_SIZE];
     int links, used, lines, columns, width, selected, scroll;
     bool clipped;
     void reset(int cols) {
+        colors.reset();
         columns = cols;
         links = used = width = scroll = selected = 0;
         lines = 1;
@@ -30,7 +37,7 @@ struct Document {
         start[lines++] = used;
         width = 0;
     }
-    void emit(uint16_t c, int link, bool heading) {
+    void emit(uint16_t c, int link, unsigned style) {
         if (clipped)
             return;
         if (width + int(advance(c)) > columns)
@@ -41,7 +48,7 @@ struct Document {
         }
         if (!width && c == ' ')
             return;
-        cells[used++] = {c, static_cast<uint8_t>(link), static_cast<uint8_t>(heading)};
+        cells[used++] = {c, static_cast<uint8_t>(link), static_cast<uint8_t>(style)};
         width += advance(c);
     }
     int link_at(int line, int x) const {
@@ -75,7 +82,8 @@ struct Document {
         if (plain)
             tokenizer.SetState(blink::HTMLTokenizer::kPLAINTEXTState);
         int anchor = 0;
-        bool heading = false, pre = plain, space = false, head_section = false;
+        TextStyle style;
+        bool pre = plain, space = false, head_section = false;
         blink::Name hidden;
         unsigned budget = 2 * n + 16;
         while (!clipped && budget) {
@@ -107,7 +115,7 @@ struct Document {
                 else if (!head_section) {
                     if (t.is("a")) {
                         anchor = 0;
-                        if (open && !tok->bad_href && links < 32 &&
+                        if (open && !tok->bad_href && links < link_limit &&
                             resolve_link(base, tok->href, href[links]))
                             anchor = ++links;
                     }
@@ -115,35 +123,34 @@ struct Document {
                         pre = open;
                     bool h = t.size() == 2 && t.chars[0] == 'h' && t.chars[1] >= '1' &&
                              t.chars[1] <= '6';
-                    if (h)
-                        heading = open;
+                    style.update(*tok, open, h, colors);
                     if (h || t.is("p") || t.is("section") || t.is("br") || t.is("li") ||
                         t.is("div") || t.is("tr") || t.is("article") || t.is("hr") || t.is("pre")) {
                         newline(t.is("br"));
                         space = false;
                     }
                     if (open && t.is("li")) {
-                        emit(0x30fb, 0, false);
+                        emit(0x30fb, 0, style.color);
                     }
                 }
             } else if (type == Tok::kCharacter && !head_section && hidden.IsEmpty()) {
                 for (unsigned i = 0; i < tok->length; ++i) {
-                    uint16_t c = blink::characters[i];
+                    uint16_t c = workspace.input.parsing.chars[i];
                     if (pre && c == '\n') {
                         newline(true);
                         continue;
                     }
                     if (c <= 32) {
                         if (pre)
-                            emit(' ', anchor, heading);
+                            emit(' ', anchor, style.color);
                         else
                             space = true;
                         continue;
                     }
                     if (space && width)
-                        emit(' ', 0, heading);
+                        emit(' ', 0, style.color);
                     space = false;
-                    emit(c, anchor, heading);
+                    emit(c, anchor, style.color);
                 }
             }
             tokenizer.ClearToken();

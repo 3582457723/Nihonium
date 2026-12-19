@@ -215,17 +215,18 @@ struct HTMLParserOptions {
     static constexpr bool scripting_flag = false, track_attributes_ranges = false;
 };
 struct RuntimeEnabledFeatures {
+    static constexpr bool CSSHexAlphaColorEnabled() { return true; }
     static constexpr bool HTMLParserTruncatedMarkupDeclarationEnabled() { return true; }
     static constexpr bool HTMLProcessingInstructionEnabled() { return false; }
 };
-// Attribute source offsets are disabled. Only the first href is retained.
+// Attribute source offsets are disabled. Only the first href and style are retained.
 struct HTMLAttributesRanges {
     void AddAttribute(size_t) {}
     void BeginAttributeValue(size_t) {}
     void EndAttributeName(size_t) {}
     void EndAttributeValue(size_t) {}
 };
-static UChar characters[32768];
+
 struct HTMLToken {
     using DataVector = Name;
     enum Kind { kUninitialized, kCharacter, kStartTag, kEndTag, kEOF, kDoctype, kComment };
@@ -234,6 +235,9 @@ struct HTMLToken {
     unsigned length = 0, href_len = 0;
     bool seen_href = false, skip_href = false, bad_href = false;
     char href[384]{};
+    char style[192]{};
+    unsigned style_len = 0;
+    bool seen_style = false, bad_style = false;
     void Clear() {
         type = kUninitialized;
         name.clear();
@@ -241,14 +245,18 @@ struct HTMLToken {
         length = href_len = 0;
         seen_href = skip_href = bad_href = false;
         href[0] = 0;
+        style[0] = 0;
+        style_len = 0;
+        seen_style = bad_style = false;
     }
     const Name &GetName() const { return name; }
     Kind GetType() const { return type; }
     void MakeEndOfFile() { type = kEOF; }
     void EnsureIsCharacterToken() { type = kCharacter; }
     void AppendToCharacter(UChar c) {
-        if (length < 32768)
-            characters[length++] = c;
+        auto &chars = workspace.input.parsing.chars;
+        if (length < sizeof(chars) / sizeof(*chars))
+            workspace.input.parsing.chars[length++] = c;
         else
             exceeded = true;
     }
@@ -273,11 +281,22 @@ struct HTMLToken {
         if (attribute.is("href"))
             seen_href = true;
         skip_href = seen_href;
+        if (attribute.is("style"))
+            seen_style = true;
         attribute.clear();
         attribute.AddChar(c);
     }
     void AppendToAttributeName(UChar c) { attribute.AddChar(c); }
     void AppendToAttributeValue(UChar c) {
+        if (!seen_style && attribute.is("style")) {
+            if (c > 126 || style_len + 1 >= sizeof(style)) {
+                bad_style = true;
+                return;
+            }
+            style[style_len++] = char(c);
+            style[style_len] = 0;
+            return;
+        }
         if (skip_href || !attribute.is("href"))
             return;
         if (c < 33 || c > 126 || href_len + 1 >= sizeof(href)) {

@@ -46,10 +46,15 @@ struct Address {
     char host[254]{};
     char path[URL_SIZE + 1]{};
     int port = 80;
+    bool secure = false;
+    unsigned authority_start = 7;
     unsigned authority_end = 0;
     bool parse(char *text) {
         unsigned n = len(text);
-        if (n >= URL_SIZE || !prefix(text, "http://") || text[7] == '/')
+        secure = prefix(text, "https://");
+        authority_start = secure ? 8 : 7;
+        port = secure ? 443 : 80;
+        if (n >= URL_SIZE || (!secure && !prefix(text, "http://")) || text[authority_start] == '/')
             return false;
         for (unsigned i = 0; i < n; i++)
             if (text[i] <= 32 || text[i] >= 127 || text[i] == '\\')
@@ -57,7 +62,7 @@ struct Address {
         View<char> spec(text, n);
         auto p = url::ParseStandardUrl(spec);
         if (p.username.is_valid() || p.password.is_valid() || p.host.is_empty() ||
-            p.host.begin != 7 || p.host.len > 253 || p.port.len == 0)
+            p.host.begin != int(authority_start) || p.host.len > 253 || p.port.len == 0)
             return false;
         int part = 0;
         for (int i = 0; i < p.host.len; ++i) {
@@ -98,7 +103,7 @@ inline bool resolve_link(char *base, const char *link, char (&out)[URL_SIZE]) {
         return false;
     Buffer dst{out, URL_SIZE};
     if (prefix(link, "//"))
-        return dst.add("http:") && dst.add(link);
+        return dst.add(a.secure ? "https:" : "http:") && dst.add(link);
     if (!dst.append(base, a.authority_end))
         return false;
     if (*link != '/') {
@@ -148,14 +153,13 @@ inline bool ipv4(const char *host, uint32_t &ip) {
 }
 struct Source {
     static constexpr unsigned max = 32768;
-    char bytes[max + 1];
+
     unsigned length;
     char location[URL_SIZE];
     bool plain;
     int status;
 };
 static Source source;
-static char head[8193];
 
 inline bool media_type(const char *value, const char *name) {
     if (!prefix(value, name))
@@ -170,6 +174,7 @@ struct Headers {
     int expected = -1;
     bool chunked = false;
     const char *parse(unsigned bytes) {
+        auto &head = workspace.input.parsing.header;
         for (unsigned i = 0; i < bytes; i++)
             if (!head[i])
                 return "Invalid header";
@@ -239,7 +244,9 @@ struct Headers {
     }
 };
 
-static const char *receive_http(int fd) {
+static NOINLINE const char *receive_http(int fd, bool buffered, size_t remaining) {
+    auto &head = workspace.input.parsing.header;
+    size_t cursor = 0;
     Headers headers;
     unsigned count = 0;
     bool body = false;
@@ -250,7 +257,16 @@ static const char *receive_http(int fd) {
     net::HttpChunkedDecoder decoder;
     char block[1200];
     for (;;) {
-        int nr = tcp_read(fd, block, sizeof(block));
+        int nr;
+        if (buffered) {
+            // Decoded output can only trail the unconsumed authenticated
+            // response. Stage a block here before compacting it in place.
+            nr = remaining > sizeof(block) ? int(sizeof(block)) : int(remaining);
+            for (int i = 0; i < nr; ++i)
+                block[i] = workspace.input.wire[cursor++];
+            remaining -= nr;
+        } else
+            nr = tcp_read(fd, block, sizeof(block));
         if (nr < 0)
             return "応答を受信できません";
         if (!nr) {
@@ -284,35 +300,53 @@ static const char *receive_http(int fd) {
         if (source.length + take > Source::max)
             return "Page exceeds 32 KiB";
         for (int j = 0; j < take; j++)
-            source.bytes[source.length++] = block[i + j];
+            workspace.input.wire[source.length++] = block[i + j];
         if (decoder.reached_eof() || headers.expected == int(source.length))
             break;
         if (headers.expected >= 0 && int(source.length) > headers.expected)
             return "Incorrect length";
     }
-    source.bytes[source.length] = 0;
+    workspace.input.wire[source.length] = 0;
     return nullptr;
 }
 static const char *request(char *url_text) {
     Address a;
+#ifndef NH_TLS
     if (prefix(url_text, "https:"))
         return "HTTPS は未対応です";
+#endif
     if (!a.parse(url_text))
-        return "http:// から入力してください";
+        return "URL を確認してください";
     uint32_t ip;
-    if (!ipv4(a.host, ip) && dns(a.host, len(a.host), &ip) < 0)
+    bool numeric = ipv4(a.host, ip);
+    if (a.secure && numeric)
+        return "ドメイン名が必要です";
+    if (!numeric && dns(a.host, len(a.host), &ip) < 0)
         return "名前を解決できません";
     char text[1024];
     Buffer request{text, sizeof(text)};
     if (!request.add("GET ") || !request.add(a.path) || !request.add(" HTTP/1.1\r\nHost: ") ||
-        !request.append(url_text + 7, a.authority_end - 7) ||
+        !request.append(url_text + a.authority_start, a.authority_end - a.authority_start) ||
         !request.add("\r\nAccept: text/html, text/plain\r\nAccept-Encoding: "
                      "identity\r\nUser-Agent: Nihonium-ALTOS/0.1\r\nConnection: close\r\n\r\n"))
         return "URL too long";
     int fd = tcp_open(ip, a.port);
     if (fd < 0)
         return "接続できません";
-    auto *error = tcp_write(fd, text, request.n) < 0 ? "送信できません" : receive_http(fd);
+    workspace.input.wire[0] = 0;
+    workspace.input.parsing.header[0] = 0;
+    const char *error = nullptr;
+    size_t reply = 0;
+#ifdef NH_TLS
+    if (a.secure) {
+        error = tls_exchange(fd, a.host, text, request.n, workspace.input.wire,
+                             sizeof(workspace.input.wire) - 1, &reply);
+    }
+#endif
+    if (!a.secure && tcp_write(fd, text, request.n) < 0)
+        error = "送信できません";
+    if (!error)
+        error = receive_http(fd, a.secure, reply);
     tcp_close(fd);
     return error;
 }

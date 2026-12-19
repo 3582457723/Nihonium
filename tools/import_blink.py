@@ -144,3 +144,24 @@ s = s.replace(
 )
 s = s.replace("U_IS_BMP(c)", "c <= 0xFFFF").replace("UCHAR_MAX_VALUE", "0x10FFFF")
 (DEST / "html_entities.inc").write_text(s.rstrip() + "\n")
+
+# Blink's CSS hexadecimal color conversion is usable without the compositor.
+color_path = Path(sys.argv[1]) / "third_party/blink/renderer/platform/graphics/color.cc"
+raw = color_path.read_bytes()
+if (
+    hashlib.sha256(raw).hexdigest()
+    != "bdd14bfbac4a746c7e1ca6cb531d1117001c46810e38c42b3895ad47f02f787e"
+):
+    raise SystemExit(f"color.cc does not match Chromium {REVISION}")
+color = raw.decode()
+hex_source = color[
+    color.index("// originally moved here from the CSS parser") : color.index(
+        "inline const NamedColor* FindNamedColor"
+    )
+]
+(DEST / "hex_color.inc").write_text(
+    f"// Chromium {REVISION} / color.cc. Adapted for ALTOS by tools/import_blink.py.\n"
+    + color[: color.index("#include")]
+    + hex_source.replace("base::span", "View").rstrip()
+    + "\n"
+)

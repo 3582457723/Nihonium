@@ -24,7 +24,8 @@ static const uint8_t *bitmap(uint16_t code) {
 constexpr uint32_t ink = 0x182941, accent = 0xe95434, white = 0xffffff, soft = 0xe9eef4,
                    muted = 0x566780;
 static int width, height, z, band, height_band, rows, toolbar, footer;
-static uint32_t strip[1920 * 4];
+static uint32_t *strip;
+static bool use_frame;
 static int smaller(int a, int b) { return a < b ? a : b; }
 static int larger(int a, int b) { return a > b ? a : b; }
 static void box(int x, int y, int w, int h, uint32_t color) {

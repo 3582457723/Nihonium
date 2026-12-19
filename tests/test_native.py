@@ -40,6 +40,8 @@ def click(x, y):
 
 
 class Altos:
+    elf = ELF
+
     def __init__(self, size=(160, 120), game=True):
         self.size = size
         self.game = game
@@ -60,7 +62,7 @@ class Altos:
     def run(self, actions=(), replies=()):
         self.batches = deque([*actions, keys("q")])
         self.replies = deque(replies)
-        raw = ELF.read_bytes()
+        raw = self.elf.read_bytes()
         assert raw[:6] == b"\x7fELF\x02\x01"
         cpu = Uc(UC_ARCH_X86, UC_MODE_64)
         entry, ph = struct.unpack_from("<QQ", raw, 24)
@@ -265,6 +267,30 @@ class TestNative(unittest.TestCase):
         self.assertEqual(
             os.images[0].crop(page).tobytes(), os.images[-1].crop(page).tobytes()
         )
+
+    def test_inline_color(self):
+        def colors(body):
+            os = Altos().run([keys("/http://test.example/\r")], [html(body)])
+            return set(os.images[-1].crop((0, 23, 160, 104)).get_flattened_data())
+
+        palette = colors(
+            '<p style="color: #123">A<span style="COLOR: #abcdef">B</span>C</p>'
+        )
+        self.assertIn((17, 34, 51), palette)
+        self.assertIn((171, 205, 239), palette)
+        self.assertEqual(
+            colors('<b style="color:#3c74">X</b>'),
+            colors('<i style="color:#33cc7744">X</i>'),
+        )
+        self.assertEqual(colors('<span style="color: #z12">X</span>'), colors("X"))
+        self.assertEqual(colors('<span style="color:#a11"></span>B'), colors("B"))
+
+    def test_link_key_on_desktop(self):
+        os = Altos().run(
+            [keys("/http://192.0.2.4/index\r"), keys("n\r")],
+            [html('<a href="/first">Next</a>'), html("OK")],
+        )
+        self.assertEqual([x.split()[1] for x in os.requests], [b"/index", b"/first"])
 
     def test_widget(self):
         os = Altos((320, 224), False).run([click(130, 118)])

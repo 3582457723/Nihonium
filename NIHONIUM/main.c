@@ -2,7 +2,7 @@
 #include "altos_game.h"
 #include "platform.h"
 static altos_widget_info_t screen;
-static uint32_t canvas[ALTOS_GAME_WIDTH * ALTOS_GAME_HEIGHT];
+
 static int game;
 static uint64_t deadline;
 
@@ -24,7 +24,7 @@ int poll_input(struct NhEvent *out) {
     }
     return read_event(out);
 }
-int present(void) {
+int present(uint32_t *canvas) {
     if (!game)
         return 0;
     int64_t r;
@@ -39,11 +39,8 @@ int blit(int x, int y, int w, int h, const uint32_t *pixels) {
     if (w <= 0 || h <= 0 || x < 0 || y < 0 || w > (int)screen.width - x ||
         h > (int)screen.height - y)
         return -1;
-    if (game) {
-        for (int j = 0; j < h; j++)
-            memcpy(canvas + (y + j) * 160 + x, pixels + j * w, w * 4u);
+    if (game)
         return 0;
-    }
     int max = (int)screen.max_pixels;
     int cols = w < max ? w : max;
     int rows = w > cols ? 1 : max / w;
@@ -138,8 +135,47 @@ int tcp_write(int fd, const char *data, unsigned n) {
 int tcp_read(int fd, char *bytes, unsigned n) {
     return transfer(ALTOS_USER_TCP_RECV, fd, (uintptr_t)bytes, n);
 }
+#ifdef NH_TLS
+#include "tls.h"
+static int cancelled(void) {
+    struct NhEvent event;
+    int result = read_event(&event);
+    if (result == 1 && event.type == ALTOS_WIDGET_POINTER && !(event.buttons & 1))
+        pointer_released = 1;
+    return result < 0 || (result == 1 && event.type == ALTOS_WIDGET_KEY && event.value == 27);
+}
+const char *tls_exchange(int fd, const char *host, const char *request, unsigned length,
+                         char *reply, unsigned cap, size_t *bytes) {
+    int status = ab_tls_fetch(fd, host, request, length, reply, cap, bytes, deadline, cancelled);
+    switch (status) {
+    case 0:
+        return NULL;
+    case AB_TLS_CLOCK:
+        return "時刻を確認できません";
+    case AB_TLS_ENTROPY:
+        return "乱数を取得できません";
+    case AB_TLS_LIMIT:
+        return "HTTPS 応答が大きすぎます";
+    case AB_TLS_NAME:
+        return "ドメイン名が必要です";
+    case AB_TLS_CERT_NAME:
+        return "証明書の名前が違います";
+    case AB_TLS_CERT_TIME:
+        return "証明書の有効期間外です";
+    case AB_TLS_CERT_TRUST:
+        return "証明書を信頼できません";
+    case AB_TLS_IO:
+        return "TLS 通信エラー";
+    case AB_TLS_CANCEL:
+        return "中止しました";
+    default:
+        return "TLS 検証に失敗しました";
+    }
+}
+#endif
 int main(void) {
-    if (altos_user_call(ALTOS_USER_WIDGET_INFO, (uintptr_t)&screen, 0) < 0) {
+    if (altos_user_call(ALTOS_USER_WIDGET_INFO, (uintptr_t)&screen, 0) < 0 || screen.width < 160 ||
+        screen.height < 120) {
         game = 1;
         screen = (altos_widget_info_t){160, 120, ALTOS_WIDGET_PIXEL_XRGB8888, 512};
     }
@@ -152,5 +188,5 @@ int main(void) {
         screen.width = 1920;
     if (screen.height > 1200)
         screen.height = 1200;
-    return browser_main((int)screen.width, (int)screen.height);
+    return browser_main((int)screen.width, (int)screen.height, game);
 }

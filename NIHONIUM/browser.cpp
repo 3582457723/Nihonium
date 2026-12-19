@@ -10,10 +10,14 @@ constexpr char guide[] = "nihonium://guide";
 constexpr char about[] = "nihonium://about";
 constexpr char guide_doc[] =
     "<h1>使い方</h1>"
+#ifdef NH_TLS
+    "<p>https:// または http:// で始まる URL を入力し、Enter で開きます。</p>"
+#else
     "<p>アドレス欄に http:// で始まる URL を入力し、Enter で開きます。</p>"
+#endif
     "<p>HTTP は暗号化されません。個人情報を入力しないでください。</p>"
     "<h2>キーボード</h2>"
-    "<p>Ctrl+L または / でアドレスを入力</p><p>Tab でリンクを選択、Enter で移動</p>"
+    "<p>Ctrl+L または / でアドレスを入力</p><p>N でリンクを選択、Enter で移動</p>"
     "<p>左右で戻る・進む。上下でスクロール。</p>"
     "<p>H でホーム、R で再読込、Esc で入力を中止、Q で終了。</p>"
     "<p><a href='nihonium://about'>このブラウザについて</a></p>"
@@ -23,7 +27,12 @@ constexpr char about_doc[] =
     "<p>Chromium 156 の部分移植版</p>"
     "<h2>移植した機能</h2><p>Blink HTMLTokenizer、URL 解析、HTTP チャンクの処理。</p>"
     "<p>ALTOS の DNS と TCP で直接接続します。</p>"
-    "<h2>制限</h2><p>テキスト表示のみ。HTTPS、CSS、JavaScript と画像は未対応です。</p>"
+#ifdef NH_TLS
+    "<p>HTTPS は ALTOS の TLS 1.2 で証明書を検証します。</p>"
+#else
+    "<p>このビルドは HTTP のみに対応しています。</p>"
+#endif
+    "<h2>制限</h2><p>文字色は一部対応。CSS レイアウト、JavaScript と画像は未対応です。</p>"
     "<p>フォント  美咲ゴシック / Num Kadoma</p>"
     "<p><a href='nihonium://guide'>使い方</a>  <a href='nihonium://home'>ホーム</a></p>";
 
@@ -91,6 +100,10 @@ void draw_bar() {
                 p = "使い方";
             else if (same(address, about))
                 p = "移植状況";
+            else if (prefix(address, "https://"))
+                p += 8;
+            else if (prefix(address, "http://"))
+                p += 7;
         }
         label(x + 4 * z, y, p, z, ink, right - 2 * z);
     }
@@ -136,7 +149,7 @@ void draw_content() {
                 int a = advance(c.ch) * z;
                 if (c.link && c.link == doc.selected)
                     box(x, y - z, a, 11 * z, 0xd8e8ff);
-                glyph(x, y, c.ch, z, c.link ? 0x1948ab : c.style ? 0xc93b29 : ink);
+                glyph(x, y, c.ch, z, c.link ? 0x1948ab : doc.colors.rgb[c.style]);
                 if (c.link)
                     box(x, y + 8 * z, a, z, 0x3666ba);
                 x += a;
@@ -150,19 +163,22 @@ void draw_content() {
         }
     }
     box(0, height - footer, width, footer, ink);
-    const char *status = editing                      ? "Enter  開く    Esc  取消"
-                         : is_home()                  ? "ALTOS  /  Nihonium Browser"
-                         : message                    ? "ALTOS"
-                         : doc.clipped                ? "表示上限に達しました"
-                         : doc.selected               ? doc.href[doc.selected - 1]
-                         : prefix(address, "http://") ? "HTTP  暗号化なし"
-                                                      : "ALTOS  /  ローカル";
+    const char *status = editing                       ? "Enter  開く    Esc  取消"
+                         : is_home()                   ? "ALTOS  /  Nihonium Browser"
+                         : message                     ? "ALTOS"
+                         : doc.clipped                 ? "表示上限に達しました"
+                         : doc.selected                ? doc.href[doc.selected - 1]
+                         : prefix(address, "https://") ? "HTTPS  /  TLS 1.2"
+                         : prefix(address, "http://")  ? "HTTP  暗号化なし"
+                                                       : "ALTOS  /  ローカル";
     label(4 * z, height - footer + 3 * z, status, z, white, width - 2 * z);
 }
 
 void draw() {
+    workspace.canvas[0] = 0;
     for (band = 0; band < height; band += 4) {
         height_band = smaller(4, height - band);
+        strip = workspace.canvas + (use_frame ? band * width : 0);
         box(0, band, width, height_band, white);
         if (band < toolbar)
             draw_bar();
@@ -173,7 +189,7 @@ void draw() {
             return;
         }
     }
-    if (present() < 0)
+    if (present(workspace.canvas) < 0)
         quit = true;
 }
 void visit(const char *requested, bool remember = true) {
@@ -201,10 +217,14 @@ void visit(const char *requested, bool remember = true) {
                     message = "転送先を開けません";
                     break;
                 }
+                if (prefix(address, "https://") && prefix(next, "http://")) {
+                    message = "HTTP への転送を拒否しました";
+                    break;
+                }
                 copy(address, next);
                 continue;
             }
-            doc.parse(address, source.bytes, source.length, source.plain);
+            doc.parse(address, workspace.input.wire, source.length, source.plain);
             break;
         }
     }
@@ -356,6 +376,8 @@ void key(int k) {
     case ' ':
         scroll(larger(1, rows - 1));
         break;
+    case 'N':
+    case 'n':
     case 9:
         doc.select_next(rows);
         scroll(0);
@@ -378,7 +400,8 @@ void key(int k) {
     }
 }
 } // namespace
-int browser_main(int w, int h) {
+int browser_main(int w, int h, int game) {
+    use_frame = game;
     width = w;
     height = h;
     z = smaller(3, smaller(w / 300, h / 204));
