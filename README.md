@@ -16,26 +16,49 @@ QEMU の ALTOS 開発版で、新規ディスクへのインストール、イ�
 
 ## HTTPS 版をインストールする
 
-ALTOS 本体のソースと、対応するカーネル・UEFI 起動ファイルを用意します。必要な開発ツールは Python 3.11 以降、Clang、Clang++、LLD、llvm-ar、QEMU です。ALTOS の開発ツールにパスを通してください。
+[Nihonium のソース ZIP](https://github.com/3582457723/Nihonium/archive/refs/heads/feat/altos-native.zip) と、信頼できる ALTOS 本体のソース一式をそれぞれ展開してください。ALTOS 側では次のファイルが同じルートから見える必要があります。フォルダーの名前は自由です。
 
-以下は、[ソース ZIP](https://github.com/3582457723/Nihonium/archive/refs/heads/feat/altos-native.zip) の展開先と `ALTOS` フォルダーを隣に置く例です。各コマンドは Windows でも `python` が使える環境なら同じです。
+```text
+ALTOS/
+├── build.py
+├── tools/
+│   ├── build_alt_app.py
+│   └── app-sdk/tls/tls.h
+├── kernel/
+└── third_party/
+```
+
+必要な開発ツールは Python 3.11 以降、Clang、Clang++、LLD、llvm-ar です。Windows で LLVM が PATH にない場合は、選択した ALTOS の `build/downloads/llvm-mingw-*/bin` も確認します。起動試験には QEMU と対応するカーネル・UEFI 起動ファイルが必要です。
 
 ### 1. ブラウザとインストール媒体を作る
 
-Nihonium のルートで実行します。ALTOS のディレクトリが異なる場合は、`../ALTOS` を `build.py` がある場所に置き換えてください。
+**Windows では Nihonium の `build_windows.cmd` をダブルクリック**し、展開した ALTOS 本体の `build.py` を選択します。コマンドから同じ操作をする場合は Nihonium のルートで実行します。
+
+```powershell
+python .\tools\build_altos.py --pick --disk
+```
+
+ファイル選択画面が使えない場合は、実際の展開先を直接指定できます。次は ALTOS の `build.py` が `E:\ALTOS\build.py` にある場合の例です。
+
+```powershell
+python .\tools\build_altos.py "E:\ALTOS\build.py" --disk
+```
+
+**パスの確認だけを行う場合**は `--check` を追加してください。`tls.h` が見つからない場合は、エラーに表示された場所と実際の展開先を照合します。RAR はすべて展開してください。公開 App Engine SDK 単体には HTTPS 用のファイルが含まれていません。
+
+Linux などで ALTOS と Nihonium のフォルダーが隣にある場合は、これまでと同じ書式も使えます。相対パスはコマンドを実行した場所が基準です。
 
 ```sh
 python tools/build_altos.py ../ALTOS --disk ../ALTOS/nihonium.img
 ```
 
-`dist/NIHONIUM.ELF` と、取り込み用ディスク `nihonium.img` が生成されます。既存のイメージは上書きしません。アプリだけをビルドする場合は `--disk` とその引数を省略できます。
+Nihonium 側に `dist/NIHONIUM.ELF` が生成されます。`--disk` の後にパスを指定しなければ、選択した ALTOS の `build.py` と同じ場所に `nihonium.img` を作ります。既にファイルがあるときは `--disk "E:\ALTOS\nihonium2.img"` のように新しい名前を指定してください。`--disk` を省くとアプリだけをビルドします。
 
 ### 2. ALTOS で初回インストールする
 
-次は ALTOS 本体のディレクトリで実行します。
+ビルド完了時に表示される `python` コマンドを実行します。次は `build.py` と `nihonium.img` がある ALTOS 本体のフォルダーで実行する例です。
 
 ```sh
-cd ../ALTOS
 python build.py run --safe --volume-image nihonium.img
 ```
 
