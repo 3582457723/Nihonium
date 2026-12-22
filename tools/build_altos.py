@@ -19,7 +19,7 @@ SDK_FILES = (
     Path("third_party/mozilla_pkix/source.json"),
     Path("kernel/browser_roots.generated.h"),
 )
-DISK_FILES = (Path("build.py"), Path("tools/app_disk.py"))
+DISK_FILES = (Path("build.py"),)
 LLVM = ("clang", "clang++", "ld.lld", "llvm-ar")
 
 
@@ -154,7 +154,7 @@ def main(argv=None):
         nargs="?",
         const=True,
         metavar="IMAGE",
-        help="create a new FAT import disk (default: nihonium.img under ALTOS)",
+        help="create a new FAT32 import disk (default: nihonium-setup.img under ALTOS)",
     )
     parser.add_argument(
         "--check", action="store_true", help="check SDK and LLVM paths without building"
@@ -168,7 +168,7 @@ def main(argv=None):
             raise ValueError(
                 f"{SOURCE / 'main.c'} がありません。Nihonium の ZIP をすべて展開してください。"
             )
-        disk = altos / "nihonium.img" if args.disk is True else args.disk
+        disk = altos / "nihonium-setup.img" if args.disk is True else args.disk
         if disk is not None:
             disk = disk.resolve()
             if disk.suffix.lower() != ".img":
@@ -205,7 +205,7 @@ def main(argv=None):
         )
     if disk:
         subprocess.run(
-            [sys.executable, altos / "tools/app_disk.py", disk, dest],
+            [sys.executable, ROOT / "tools/setup_image.py", dest, disk],
             cwd=altos,
             env=env,
             check=True,

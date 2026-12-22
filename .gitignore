@@ -5,3 +5,4 @@ __pycache__/
 .venv/
 parser-test
 .ruff_cache/
+*.img

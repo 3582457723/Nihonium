@@ -169,7 +169,6 @@ def check(args, tmp):
     sys.path.insert(0, str(root))
     import qemu_arc_network as network
     from qemu_login import sign_in
-    from tools.app_disk import create_disk
     from tools.boot_layout import EFI_BOOT_RELATIVE, kernel_path, stage_boot
 
     if args.release:
@@ -177,9 +176,14 @@ def check(args, tmp):
         scenario = [("first", "/http://reader.test/", "/"), ("second", "n", "/next")]
     else:
         ctx = certificates(tmp)
-        program = build_test(root, tmp)
+        program = build_test(root, tmp).rename(tmp / "NIHONIUM.ELF")
         scenario = [("first", "/https://reader.test/", b"/"), ("second", "n", b"/next")]
-    create_disk(tmp / "apps.img", [("NIHONIUM", program, ())])
+    subprocess.run(
+        [sys.executable, REPO / "tools/setup_image.py", program, tmp / "apps.img"],
+        check=True,
+    )
+    # Test install from both root entries across the two scenarios.
+    member = "setup" if args.release else "nihonium"
     stage_boot(
         tmp / "boot", kernel_path(root / "iso"), root / "iso" / EFI_BOOT_RELATIVE
     )
@@ -194,16 +198,20 @@ def check(args, tmp):
             if install:
                 vm.wait(b"altos> ")
                 for command, expected in [
-                    ("volcopy 1 /nihonium.elf /nihonium.elf", b"Copied to the ALTOS"),
+                    ("volumes", b"0  FAT32  read-only"),
+                    ("volls 0 /", b"SETUP.ELF  "),
+                    (None, b"NIHONIUM.ELF  "),
+                    (f"volcopy 0 /nihonium.elf /{member}.elf", b"Copied to the ALTOS"),
                     ("app install /nihonium.elf", b"Installed."),
                     ("app approve nihonium", b"Executable hash approved"),
                     ("shutdown -i", b"invoking UEFI shutdown"),
                 ]:
-                    vm.command(command)
+                    if command:
+                        vm.command(command)
                     vm.wait(expected, timeout=20)
                 assert vm.proc.wait(timeout=15) == 0
                 print(
-                    "Installed on an empty guest disk. Detaching installation media.",
+                    f"Installed from /{member.upper()}.ELF on an empty guest disk. Detaching installation media.",
                     flush=True,
                 )
             else:

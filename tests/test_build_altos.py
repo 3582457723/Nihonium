@@ -67,14 +67,15 @@ class BuildPaths(unittest.TestCase):
         compile_cmd, disk_cmd = [call.args[0] for call in run.call_args_list]
         self.assertEqual(compile_cmd[1], self.root / "tools/build_alt_app.py")
         self.assertEqual(compile_cmd[-2:], ["--sdk", "bearssl"])
-        self.assertEqual(disk_cmd[2], self.root / "nihonium.img")
-        self.assertEqual(disk_cmd[3], compile_cmd[3])
+        self.assertEqual(disk_cmd[1], builder.ROOT / "tools/setup_image.py")
+        self.assertEqual(disk_cmd[3], self.root / "nihonium-setup.img")
+        self.assertEqual(disk_cmd[2], compile_cmd[3])
 
     def test_check_only_and_existing_disk(self):
         run = self.enterContext(patch.object(builder.subprocess, "run"))
         self.enterContext(patch.object(builder.shutil, "which", return_value="tool"))
         builder.main([str(self.root), "--check", "--disk"])
-        disk = self.root / "nihonium.img"
+        disk = self.root / "nihonium-setup.img"
         self.assertFalse(disk.exists())
         disk.write_bytes(b"existing")
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):

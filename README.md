@@ -14,6 +14,22 @@ ALTOS の x86-64 ユーザーモードで動作する、**Chromium 156 の部分
 
 QEMU の ALTOS 開発版で、新規ディスクへのインストール、インストール媒体を外した後の再起動、アプリ起動、テストページの表示とリンク移動を確認しました。HTTPS の成功試験には専用のテスト証明書を使いました。[検証条件と制限](docs/PORTING.md)
 
+## 「No SETUP.ELF in IMG」が表示された場合
+
+旧版の `nihonium.img` をお持ちなら、再コンパイルは不要です。
+
+1. [修正版のソース ZIP](https://github.com/3582457723/Nihonium/archive/refs/heads/feat/altos-native.zip) をすべて展開し、Windows で `fix_img_windows.cmd` をダブルクリックします。
+2. 自分でビルドした旧 `nihonium.img` または `NIHONIUM.ELF` を選びます。
+3. 元ファイルと同じフォルダーにできる **`nihonium-setup.img`** を ALTOS 側で選び直します。元の IMG はそのまま残ります。
+
+Python 3.11 以降の標準ライブラリだけで変換できます。手動でパスを指定する場合は、Nihonium のフォルダーで次のように実行します。出力パスは省略できます。既存のファイルは上書きしません。
+
+```powershell
+python .\tools\setup_image.py "E:\ALTOS\nihonium.img" "E:\ALTOS\nihonium-setup.img"
+```
+
+新しい IMG は先頭セクターから始まる 64 MiB の FAT32 ボリュームです。ルート直下の `SETUP.ELF` と `NIHONIUM.ELF` は同じブラウザの実行ファイルです。`SETUP.ELF` を直接実行するとブラウザが起動します。アプリの永続登録と実行承認は ALTOS 側で行います。検証した ALTOS 開発版での手順は下の「2. ALTOS で初回インストールする」を参照してください。
+
 ## HTTPS 版をインストールする
 
 [Nihonium のソース ZIP](https://github.com/3582457723/Nihonium/archive/refs/heads/feat/altos-native.zip) と、信頼できる ALTOS 本体のソース一式をそれぞれ展開してください。ALTOS 側では次のファイルが同じルートから見える必要があります。フォルダーの名前は自由です。
@@ -49,30 +65,35 @@ python .\tools\build_altos.py "E:\ALTOS\build.py" --disk
 Linux などで ALTOS と Nihonium のフォルダーが隣にある場合は、これまでと同じ書式も使えます。相対パスはコマンドを実行した場所が基準です。
 
 ```sh
-python tools/build_altos.py ../ALTOS --disk ../ALTOS/nihonium.img
+python tools/build_altos.py ../ALTOS --disk ../ALTOS/nihonium-setup.img
 ```
 
-Nihonium 側に `dist/NIHONIUM.ELF` が生成されます。`--disk` の後にパスを指定しなければ、選択した ALTOS の `build.py` と同じ場所に `nihonium.img` を作ります。既にファイルがあるときは `--disk "E:\ALTOS\nihonium2.img"` のように新しい名前を指定してください。`--disk` を省くとアプリだけをビルドします。
+Nihonium 側に `dist/NIHONIUM.ELF` が生成されます。`--disk` の後にパスを指定しなければ、選択した ALTOS の `build.py` と同じ場所に `nihonium-setup.img` を作ります。既にファイルがあるときは `--disk "E:\ALTOS\nihonium2.img"` のように新しい名前を指定してください。`--disk` を省くとアプリだけをビルドします。
 
 ### 2. ALTOS で初回インストールする
 
-ビルド完了時に表示される `python` コマンドを実行します。次は `build.py` と `nihonium.img` がある ALTOS 本体のフォルダーで実行する例です。
+ビルド完了時に表示される `python` コマンドを実行します。次は `build.py` と `nihonium-setup.img` がある ALTOS 本体のフォルダーで実行する例です。
 
 ```sh
-python build.py run --safe --volume-image nihonium.img
+python build.py run --safe --volume-image nihonium-setup.img
 ```
 
 ALTOS に管理者権限のあるアカウントでサインインします。既存データを残す場合はディスクを初期化しないでください。次のコマンドは ALTOS の端末で実行します。
 
 ```text
-volls 1 /
-volcopy 1 /nihonium.elf /nihonium.elf
+volumes
+volls 0 /
+volcopy 0 /nihonium.elf /setup.elf
 app install /nihonium.elf
 app approve nihonium
 shutdown -i
 ```
 
-最初の一覧で `NIHONIUM.ELF` を確認してください。取り込みディスクの番号が違う場合は `volcopy` の番号も合わせます。`app approve` は自分でビルドしたファイルのハッシュを承認する操作です。既に同名アプリがある場合、この新規インストール手順では置き換えません。
+`volumes` に表示される FAT32 の番号を確認し、`volls` と `volcopy` の両方で同じ番号を指定します。新しい IMG は検証環境で `0` でした。`volls` の一覧に `SETUP.ELF` と `NIHONIUM.ELF` の両方があることを確認してください。
+
+旧 IMG を変換せずに端末から使う場合も、`volumes` で番号を確認します。例えば番号が `1` なら `volcopy 1 /nihonium.elf /nihonium.elf` でコピーできます。
+
+`app approve` は自分でビルドしたファイルのハッシュを承認する操作です。既に同名アプリがある場合、この新規インストール手順では置き換えません。
 
 ### 3. 通常起動する
 
