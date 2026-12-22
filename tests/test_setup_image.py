@@ -1,6 +1,7 @@
 """Regression tests for the old SDK disk and the new sector-zero volume."""
 
 import contextlib
+import hashlib
 import io
 import struct
 import tempfile
@@ -17,12 +18,28 @@ class SetupImage(unittest.TestCase):
         self.root = Path(tmp)
         self.app = self.root / "NIHONIUM.ELF"
         self.disk = self.root / "nihonium-setup.img"
-        self.data = (
-            b"\x7fELF\x02\x01\x01".ljust(16, b"\0")
-            + struct.pack("<HH", 2, 62)
-            + b"nihonium://home"
-            + bytes(range(256)) * 3
+        payload = b"nihonium://home" + bytes(range(256)) * 3
+        base = 0x8000000000
+        size = 120 + len(payload)
+        header = struct.pack(
+            "<16sHHIQQQI6H",
+            b"\x7fELF\x02\x01\x01",
+            2,
+            62,
+            1,
+            base + 120,
+            64,
+            0,
+            0,
+            64,
+            56,
+            1,
+            0,
+            0,
+            0,
         )
+        segment = struct.pack("<II6Q", 1, 5, 0, base, base, size, size, 4096)
+        self.data = header + segment + payload
         self.app.write_bytes(self.data)
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
 
@@ -123,3 +140,92 @@ class SetupImage(unittest.TestCase):
         ):
             image.package(self.app, self.disk)
         self.assertFalse(self.disk.exists())
+
+    def installer(self, files):
+        # Synthetic single-part ALTSTRM2 fixture. It contains no working stub.
+        raw = bytearray(1536)
+        raw[:7] = b"\x7fELF\x02\x01\x01"
+        raw[8:16] = b"ALTINST2"
+        struct.pack_into("<HH", raw, 16, 2, 62)
+        raw[48:52] = b"AIP2"
+        raw[512:528] = b"ALTSTRM2NIHONIUM"
+        payload = bytearray()
+        for i, (name, blob) in enumerate(files):
+            struct.pack_into(
+                "<44sIQQ", raw, 1024 + 64 * i, name, 0, len(payload), len(blob)
+            )
+            payload += blob
+        blocks = 3 + (len(payload) + 511) // 512
+        struct.pack_into(
+            "<HHIIQQ", raw, 532, len(files), 30, 1, 3, len(payload), blocks
+        )
+        struct.pack_into(
+            "<Q32s", raw, 1024 + 64 * len(files), 3, hashlib.sha256(payload).digest()
+        )
+        raw[560:592] = hashlib.sha256(raw).digest()
+        path = self.root / "transfer.elf"
+        path.write_bytes((raw + payload).ljust(512 * blocks, b"\0"))
+        return path
+
+    def sources(self):
+        return self.installer(
+            [
+                (b"SRC/NIHONIUM/BROWSER.CPP", b"nihonium://home" * 40000),
+                (b"SRC/NIHONIUM/MAIN.C", b"main"),
+            ]
+        )
+
+    def test_source_bundle_requires_real_program(self):
+        path = self.sources()
+        with self.assertRaisesRegex(ValueError, "--altos"):
+            image.package(path, self.disk)
+        self.assertFalse(self.disk.exists())
+        image.package(path, self.disk, built_app=self.app)
+        self.assertEqual(image.read_files(self.disk), (self.data, self.data))
+
+    def test_interactive_rebuild_separates_input(self):
+        path = self.sources()
+        before = path.read_bytes()
+
+        def build(command, check):
+            self.assertTrue(check)
+            self.assertEqual(command[1], image.ROOT / "tools/build_altos.py")
+            self.assertEqual(command[2:4], ["--pick", "--output"])
+            self.assertNotEqual(command[4], path)
+            command[4].write_bytes(self.data)
+
+        with patch.object(image.subprocess, "run", side_effect=build):
+            image.package(path, self.disk, interactive=True)
+        self.assertEqual(image.read_files(self.disk), (self.data, self.data))
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_binary_installer_preserved_separately(self):
+        path = self.installer(
+            [(b"NIHONIUM.ELF", self.data), (b"NOTICE.TXT", bytes(550000))]
+        )
+        image.package(path, self.disk)
+        self.assertEqual(image.read_files(self.disk), (self.data, path.read_bytes()))
+
+    def test_bad_installer_never_starts_build(self):
+        with patch.object(image.subprocess, "run") as run:
+            for corrupt in (560, 1024, 1536):
+                path = self.sources()
+                data = bytearray(path.read_bytes())
+                data[corrupt] ^= 1
+                path.write_bytes(data)
+                with self.assertRaisesRegex(ValueError, "整合性"):
+                    image.package(path, self.disk, interactive=True)
+            run.assert_not_called()
+        self.assertFalse(self.disk.exists())
+
+    def test_app_name_in_trailing_data_is_insufficient(self):
+        self.app.write_bytes(
+            self.data.replace(b"nihonium://home", bytes(15)) + b"nihonium://home"
+        )
+        with self.assertRaisesRegex(ValueError, "本体"):
+            image.package(self.app, self.disk)
+
+    def test_unsafe_bundle_names_not_accepted(self):
+        path = self.installer([(b"../NIHONIUM.ELF", self.data)])
+        with self.assertRaisesRegex(ValueError, "項目"):
+            image.package(path, self.disk)

@@ -1,13 +1,16 @@
-"""Package a local Nihonium build or previous import image as a raw FAT32 IMG.
+"""Create a FAT32 import disk from Nihonium, a legacy IMG or an ALTINST2 bundle.
 
-No disk mounting, compiler, external libraries or access to ALTOS sources required.
-Only the two fixed Nihonium disk layouts are supported as inputs.
+A source-only bundle needs a local build. Never run code from the input package.
 """
 
 import argparse
 import hashlib
+import os
 import struct
+import subprocess
+import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 BLOCK = 512
 SECTORS = 131072  # 64 MiB, one sector per cluster
@@ -16,7 +19,9 @@ FAT_SIZE = 1024
 DATA = RESERVED + 2 * FAT_SIZE
 COUNT = SECTORS - DATA
 END = 0x0FFFFFFF
-LIMIT = 512 * 1024
+LIMIT = 512 * 1024  # Applies to the loaded app, not its streaming installer.
+INSTALLER_LIMIT = 16 * 1024 * 1024
+ROOT = Path(__file__).resolve().parents[1]
 LABEL = b"NIHONIUM   "
 SETUP = b"SETUP   ELF"
 APP = b"NIHONIUMELF"
@@ -64,7 +69,7 @@ def read_member(stream, name):
         high = struct.unpack_from("<H", row, 20)[0]
         low, size = struct.unpack_from("<HI", row, 26)
         cluster = (high << 16) | low
-        if not 64 <= size <= LIMIT:
+        if not 64 <= size <= (INSTALLER_LIMIT if name == SETUP else LIMIT):
             raise ValueError("ELF のサイズが不正です。")
         data = bytearray()
         visited = set()
@@ -84,28 +89,171 @@ def read_member(stream, name):
     raise ValueError(f"IMG に {name[:8].decode().strip()}.ELF がありません。")
 
 
-def read_program(source):
+class SourcesOnly(ValueError):
+    """The archive contains the Nihonium project but no native browser."""
+
+
+def check_elf(data):
+    if len(data) < 64 or data[:4] != b"\x7fELF":
+        raise ValueError("ELF ヘッダーがありません。")
+    if data[4:7] != b"\x02\x01\x01" or struct.unpack_from("<HH", data, 16) != (2, 62):
+        raise ValueError("ALTOS 用のリトルエンディアン x86-64 実行ファイルが必要です。")
+
+
+def check_browser(data):
+    check_elf(data)
+    if data[8:16] == b"ALTINST2":
+        raise ValueError("ブラウザ本体の場所に ALTINST2 が指定されています。")
+    if len(data) > LIMIT:
+        raise ValueError("通常アプリの ELF が 512 KiB を超えています。")
+    entry, table = struct.unpack_from("<QQ", data, 24)
+    ehsize, stride, count = struct.unpack_from("<HHH", data, 52)
+    if (
+        ehsize != 64
+        or stride != 56
+        or not 1 <= count <= 16
+        or table < 64
+        or table + count * stride > len(data)
+    ):
+        raise ValueError("ELF のプログラムヘッダーが不正です。")
+    executable = False
+    marker = False
+    for i in range(count):
+        kind, flags, offset, base, _, length, memory, _ = struct.unpack_from(
+            "<II6Q", data, table + i * stride
+        )
+        if kind in (2, 3):
+            raise ValueError("ALTOS 用の静的 ELF が必要です。")
+        if kind != 1:
+            continue
+        if length > memory or offset + length > len(data):
+            raise ValueError("ELF の読み込み範囲が不正です。")
+        if flags & 1 and base <= entry < base + length:
+            executable = True
+        if b"nihonium://home" in data[offset : offset + length]:
+            marker = True
+    if not executable or not marker:
+        raise ValueError(
+            "Nihonium のブラウザ本体が見つかりません。dist/NIHONIUM.ELF を選択してください。"
+        )
+    return data
+
+
+def installer_browser(data):
+    """Read a single-part ALTSTRM2 table without extracting paths or running its stub."""
+    check_elf(data)
+    if (
+        len(data) < 3 * BLOCK
+        or len(data) > INSTALLER_LIMIT
+        or data[8:16] != b"ALTINST2"
+        or data[48:52] != b"AIP2"
+        or data[512:520] != b"ALTSTRM2"
+        or data[520:532].rstrip(b"\0").upper() != b"NIHONIUM"
+    ):
+        raise ValueError("対応する Nihonium ALTINST2 パッケージを確認できません。")
+    count = struct.unpack_from("<H", data, 532)[0]
+    parts, first, size, sectors = struct.unpack_from("<IIQQ", data, 536)
+    if parts != 1:
+        raise ValueError("単一パートの ALTINST2 のみ対応しています。")
+    table_end = 1024 + count * 64
+    start = first * BLOCK
+    if (
+        not count
+        or table_end + 40 > start
+        or not size
+        or start + size > len(data)
+        or (start + size + BLOCK - 1) // BLOCK != sectors
+        or len(data) != sectors * BLOCK
+        or struct.unpack_from("<Q", data, table_end)[0] != first
+    ):
+        raise ValueError("ALTINST2 のファイル一覧またはサイズが不正です。")
+    manifest = data[:560] + bytes(32) + data[592:start]
+    payload = memoryview(data)[start : start + size]
+    if (
+        hashlib.sha256(manifest).digest() != data[560:592]
+        or hashlib.sha256(payload).digest() != data[table_end + 8 : table_end + 40]
+    ):
+        raise ValueError(
+            "ALTINST2 の整合性検査に失敗しました。元データを確認してください。"
+        )
+    entries = set()
+    programs = []
+    cursor = 0
+    for i in range(count):
+        raw, kind, offset, length = struct.unpack_from("<44sIQQ", data, 1024 + 64 * i)
+        name = raw.rstrip(b"\0").upper()
+        components = name.split(b"/")
+        if (
+            not name
+            or name in entries
+            or b"\0" in name
+            or b"\\" in name
+            or b":" in name
+            or any(part in {b"", b".", b".."} for part in components)
+            or kind not in (0, 1)
+            or (kind and length)
+            or offset != cursor
+            or length > size - offset
+        ):
+            raise ValueError("ALTINST2 の項目が不正です。")
+        entries.add(name)
+        cursor += length
+        if not kind and name.endswith(b".ELF"):
+            if length > LIMIT:
+                raise ValueError("ALTINST2 内の通常アプリが 512 KiB を超えています。")
+            programs.append(check_browser(bytes(payload[offset:cursor])))
+    if cursor != size or len(programs) > 1:
+        raise ValueError("ALTINST2 のブラウザ本体を一意に特定できません。")
+    if programs:
+        return programs[0]
+    if any(
+        n.split(b"/")[-2:] == [b"NIHONIUM", b"BROWSER.CPP"]
+        and n.removesuffix(b"BROWSER.CPP") + b"MAIN.C" in entries
+        for n in entries
+    ):
+        raise SourcesOnly(
+            "ALTINST2 にソース一式だけが入っています。ブラウザ本体のビルドが必要です。"
+        )
+    raise ValueError("ALTINST2 にブラウザの実行ファイルがありません。")
+
+
+def read_files(source):
+    """Return the browser and the original installer, if one was supplied."""
     with source.open("rb") as stream:
         if source.suffix.lower() == ".img":
-            program = read_member(stream, APP)
-        elif source.name.upper() == "NIHONIUM.ELF":
-            program = stream.read(LIMIT + 1)
-        else:
-            raise ValueError("Nihonium の IMG または NIHONIUM.ELF を選択してください。")
-    if (
-        not 64 <= len(program) <= LIMIT
-        or program[:7] != b"\x7fELF\x02\x01\x01"
-        or struct.unpack_from("<HH", program, 16) != (2, 62)
-        or b"nihonium://home" not in program
-    ):
-        raise ValueError("Nihonium の x86-64 ELF を確認できません。")
-    return program
+            app = check_browser(read_member(stream, APP))
+            # The old SDK disk contains just NIHONIUM.ELF.
+            if stream.seek(0, 2) == SECTORS * BLOCK:
+                setup = read_member(stream, SETUP)
+                if setup != app:
+                    if installer_browser(setup) != app:
+                        raise ValueError(
+                            "SETUP.ELF と NIHONIUM.ELF の内容が一致しません。"
+                        )
+                    return app, setup
+            return app, app
+        if source.suffix.lower() != ".elf":
+            raise ValueError("Nihonium の IMG または ELF を選択してください。")
+        header = stream.read(64)
+        check_elf(header)
+        stream.seek(0)
+        if header[8:16] == b"ALTINST2":
+            setup = stream.read(INSTALLER_LIMIT + 1)
+            return installer_browser(setup), setup
+        app = check_browser(stream.read(LIMIT + 1))
+        return app, app
 
 
-def write_fat32(stream, program):
+def read_program(source):
+    return read_files(source)[0]
+
+
+def write_fat32(stream, program, setup):
     """Write a sector-zero FAT32 volume with independent chains for both names."""
-    blocks = (len(program) + BLOCK - 1) // BLOCK
-    next_free = 3 + 2 * blocks
+    files = ((SETUP, setup), (APP, program))
+    next_free = 3 + sum((len(blob) + BLOCK - 1) // BLOCK for _, blob in files)
+    if next_free > COUNT + 2:
+        raise ValueError("FAT32 の空き容量が不足しています。")
     boot = bytearray(BLOCK)
     boot[:11] = b"\xeb\x58\x90NIHONIUM"
     struct.pack_into("<HBHB", boot, 11, BLOCK, 1, RESERVED, 2)
@@ -134,8 +282,9 @@ def write_fat32(stream, program):
     table = bytearray(FAT_SIZE * BLOCK)
     struct.pack_into("<III", table, 0, 0x0FFFFFF8, END, END)
     directory = bytearray(BLOCK)
-    for i, name in enumerate((SETUP, APP)):
-        first = 3 + i * blocks
+    first = 3
+    for i, (name, blob) in enumerate(files):
+        blocks = (len(blob) + BLOCK - 1) // BLOCK
         for cluster in range(first, first + blocks):
             link = END if cluster == first + blocks - 1 else cluster + 1
             struct.pack_into("<I", table, cluster * 4, link)
@@ -143,9 +292,10 @@ def write_fat32(stream, program):
         struct.pack_into("<11sB", directory, pos, name, 0x20)
         for offset in (16, 18, 24):  # 1980-01-01, the FAT epoch
             struct.pack_into("<H", directory, pos + offset, 0x21)
-        struct.pack_into("<HI", directory, pos + 26, first, len(program))
+        struct.pack_into("<HI", directory, pos + 26, first, len(blob))
         stream.seek((DATA + first - 2) * BLOCK)
-        stream.write(program)
+        stream.write(blob)
+        first += blocks
     struct.pack_into("<11sB", directory, 64, LABEL, 0x08)
     stream.seek(RESERVED * BLOCK)
     stream.write(table)
@@ -153,10 +303,46 @@ def write_fat32(stream, program):
     stream.write(directory)
 
 
-def package(source, destination):
+def package(source, destination, *, built_app=None, altos=None, interactive=False):
+    """Build only from this checkout and an explicitly selected, trusted SDK."""
+    if destination.exists():
+        raise ValueError(
+            f"{destination} は既にあります。別の出力名を指定してください。"
+        )
     if destination.suffix.lower() != ".img":
         raise ValueError("出力名には .img を指定してください。")
-    program = read_program(source)
+    try:
+        program, setup = read_files(source)
+    except SourcesOnly as exc:
+        print(str(exc), flush=True)
+        if built_app is not None:
+            program = read_program(built_app)
+            print(f"ビルド済みの本体を使用します  {built_app}", flush=True)
+        elif altos is not None or interactive:
+            print("同梱の Nihonium ソースからビルドします。", flush=True)
+            if altos is None:
+                print("ALTOS 本体の build.py を選んでください。", flush=True)
+            # A Windows user may have selected dist/Nihonium.elf itself.
+            # A temporary build must never replace the selected input.
+            with TemporaryDirectory() as tmp:
+                target = Path(tmp) / "NIHONIUM.ELF"
+                subprocess.run(
+                    [
+                        sys.executable,
+                        ROOT / "tools/build_altos.py",
+                        altos or "--pick",
+                        "--output",
+                        target,
+                    ],
+                    check=True,
+                )
+                program = read_program(target)
+        else:
+            raise ValueError(
+                "build_windows.cmd を実行するか、--altos で ALTOS 本体の場所、"
+                "または --app でビルド済みの dist/NIHONIUM.ELF を指定してください。"
+            ) from None
+        setup = program
     destination.parent.mkdir(parents=True, exist_ok=True)
     try:
         output = destination.open("x+b")
@@ -166,15 +352,20 @@ def package(source, destination):
         ) from None
     try:
         with output:
-            write_fat32(output, program)
-            for name in (SETUP, APP):
-                if read_member(output, name) != program:
+            write_fat32(output, program, setup)
+            for name, expected in ((SETUP, setup), (APP, program)):
+                if read_member(output, name) != expected:
                     raise ValueError("書き込み結果が元の ELF と一致しません。")
     except BaseException:
         destination.unlink(missing_ok=True)
         raise
     print(f"FAT32  {destination}")
-    print(f"/SETUP.ELF  /NIHONIUM.ELF  ({len(program)} bytes each)")
+    print(f"/SETUP.ELF  {len(setup)} bytes")
+    print(f"/NIHONIUM.ELF  {len(program)} bytes")
+    if setup == program:
+        print("端末用 IMG です。ALTOS の app install で本体を登録してください。")
+    else:
+        print("ALTINST2 インストーラーを SETUP.ELF として保持しました。")
     print(f"ELF SHA-256  {hashlib.sha256(program).hexdigest()}")
 
 
@@ -187,7 +378,7 @@ def pick_source():
         ) from None
     try:
         filename = filedialog.askopenfilename(
-            title="自分でビルドした Nihonium の旧 IMG または NIHONIUM.ELF を選択",
+            title="Nihonium の IMG、ブラウザ本体または ALTINST2 を選択",
             filetypes=[("Nihonium", ("*.img", "*.elf", "*.ELF"))],
         )
     except TclError:
@@ -203,10 +394,40 @@ def main():
         "source", nargs="?", type=Path, help="nihonium.img or NIHONIUM.ELF"
     )
     parser.add_argument("output", nargs="?", type=Path, help="new .img path")
+    recovery = parser.add_mutually_exclusive_group()
+    recovery.add_argument(
+        "--altos",
+        type=Path,
+        help="trusted ALTOS directory or build.py to rebuild a source-only package",
+    )
+    recovery.add_argument(
+        "--app", type=Path, help="local browser ELF to use for a source-only package"
+    )
     args = parser.parse_args()
     try:
         source = args.source or pick_source()
-        package(source, args.output or source.with_name(DEFAULT_NAME))
+        output = args.output or source.with_name(DEFAULT_NAME)
+        if (
+            not args.output
+            and output.exists()
+            and (args.source is None or os.name == "nt")
+        ):
+            for index in range(2, 1000):
+                candidate = output.with_name(f"{output.stem}-{index}.img")
+                if not candidate.exists():
+                    output = candidate
+                    break
+        package(
+            source,
+            output,
+            built_app=args.app,
+            altos=args.altos,
+            interactive=args.source is None or os.name == "nt",
+        )
+    except subprocess.CalledProcessError:
+        parser.error(
+            "ALTOS 用のビルドに失敗しました。上のメッセージを確認してください。"
+        )
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
 

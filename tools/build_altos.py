@@ -159,8 +159,21 @@ def main(argv=None):
     parser.add_argument(
         "--check", action="store_true", help="check SDK and LLVM paths without building"
     )
+    parser.add_argument(
+        "--output", type=Path, help="build the browser ELF into a new file"
+    )
     args = parser.parse_args(argv)
     dest = ROOT / "dist/NIHONIUM.ELF"
+    if args.output:
+        dest = args.output.resolve()
+        if dest.suffix.lower() != ".elf" or dest.exists():
+            parser.error("--output には新しい .elf ファイルを指定してください。")
+    elif dest.exists():
+        with dest.open("rb") as stream:
+            if stream.read(16)[8:16] == b"ALTINST2":
+                parser.error(
+                    f"{dest} は ALTINST2 です。別の場所に保存するか fix_img_windows.cmd を使ってください。"
+                )
     try:
         selected = pick_build_file() if args.pick else args.altos
         altos = source_root(selected, args.disk is not None)

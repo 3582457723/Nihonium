@@ -14,6 +14,28 @@ ALTOS の x86-64 ユーザーモードで動作する、**Chromium 156 の部分
 
 QEMU の ALTOS 開発版で、新規ディスクへのインストール、インストール媒体を外した後の再起動、アプリ起動、テストページの表示とリンク移動を確認しました。HTTPS の成功試験には専用のテスト証明書を使いました。[検証条件と制限](docs/PORTING.md)
 
+## 「Nihonium の x86-64 ELF を確認できません」と表示された場合
+
+同じ `.elf` 拡張子でも、ブラウザ本体と ALTOS の配布パッケージ（`ALTINST2`）があります。ソース ZIP をそのまま配布用にまとめた場合は、ブラウザのビルドが必要です。ファイル名の変更だけでは起動できません。
+
+1. [最新版の ZIP](https://github.com/3582457723/Nihonium/archive/refs/heads/feat/altos-native.zip) を新しいフォルダーに展開し、`fix_img_windows.cmd` をダブルクリックします。
+2. 手元の `Nihonium.elf` を選びます。ソースのみのパッケージと判定された場合は、次の画面で信頼できる ALTOS 本体の `build.py` を選びます。
+3. 完了時に表示される `nihonium-setup.img` を使用します。入力と同じ場所に作成されます。同名の IMG がある場合は番号が付きます。端末からの登録手順は下の「2. ALTOS で初回インストールする」を参照してください。
+
+ビルドには、この ZIP の `NIHONIUM` と選択した ALTOS の SDK を使います。入力パッケージ内のスクリプトは実行しません。パッケージ内のソースに自分で加えた変更は反映されません。その変更を含めたい場合は、自分のプロジェクトでビルドしたブラウザを `--app` で指定してください。
+
+PowerShell の例です。どちらか一方を実行します。
+
+```powershell
+# ソースのみのパッケージを確認し、展開したプロジェクトをビルド
+python .\tools\setup_image.py "E:\Nihonium.elf" --altos "E:\ALTOS\build.py"
+
+# すでにビルド済みのブラウザを使用
+python .\tools\setup_image.py "E:\Nihonium.elf" --app ".\dist\NIHONIUM.ELF"
+```
+
+**ALTINST2 を使って配布する場合**は、先に `build_windows.cmd` でブラウザをビルドします。お使いの ALTOS のパッケージ作成ツールに、ビルド済みの `dist/NIHONIUM.ELF` だけを入れたフォルダーを渡してください。ブラウザ本体を含む対応形式のパッケージを `fix_img_windows.cmd` で選ぶと、元のパッケージを `SETUP.ELF` に、本体を `NIHONIUM.ELF` に保存します。検証した ALTOS 開発版では端末からの導入を確認しています。`app_import` での導入は未検証です。
+
 ## 「No SETUP.ELF in IMG」が表示された場合
 
 旧版の `nihonium.img` をお持ちなら、再コンパイルは不要です。
@@ -28,7 +50,7 @@ Python 3.11 以降の標準ライブラリだけで変換できます。手動�
 python .\tools\setup_image.py "E:\ALTOS\nihonium.img" "E:\ALTOS\nihonium-setup.img"
 ```
 
-新しい IMG は先頭セクターから始まる 64 MiB の FAT32 ボリュームです。ルート直下の `SETUP.ELF` と `NIHONIUM.ELF` は同じブラウザの実行ファイルです。`SETUP.ELF` を直接実行するとブラウザが起動します。アプリの永続登録と実行承認は ALTOS 側で行います。検証した ALTOS 開発版での手順は下の「2. ALTOS で初回インストールする」を参照してください。
+新しい IMG は先頭セクターから始まる 64 MiB の FAT32 ボリュームです。通常のビルド、旧 SDK の IMG 変換、ソースのみのパッケージからの再ビルドでは、ルート直下の `SETUP.ELF` と `NIHONIUM.ELF` は同じブラウザの実行ファイルです。`SETUP.ELF` を直接実行するとブラウザが起動します。アプリの永続登録と実行承認は ALTOS 側で行います。検証した ALTOS 開発版での手順は下の「2. ALTOS で初回インストールする」を参照してください。
 
 ## HTTPS 版をインストールする
 
@@ -72,7 +94,7 @@ Nihonium 側に `dist/NIHONIUM.ELF` が生成されます。`--disk` の後に�
 
 ### 2. ALTOS で初回インストールする
 
-ビルド完了時に表示される `python` コマンドを実行します。次は `build.py` と `nihonium-setup.img` がある ALTOS 本体のフォルダーで実行する例です。
+ALTOS 本体のフォルダーで次を実行します。IMG が別のフォルダーにある場合やファイル名に番号が付いている場合は、`--volume-image` の後に変換ツールが表示した IMG のフルパスを引用符で囲んで指定します。
 
 ```sh
 python build.py run --safe --volume-image nihonium-setup.img
@@ -83,7 +105,7 @@ ALTOS に管理者権限のあるアカウントでサインインします。�
 ```text
 volumes
 volls 0 /
-volcopy 0 /nihonium.elf /setup.elf
+volcopy 0 /nihonium.elf /nihonium.elf
 app install /nihonium.elf
 app approve nihonium
 shutdown -i
