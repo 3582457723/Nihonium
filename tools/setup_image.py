@@ -359,14 +359,66 @@ def package(source, destination, *, built_app=None, altos=None, interactive=Fals
     except BaseException:
         destination.unlink(missing_ok=True)
         raise
-    print(f"FAT32  {destination}")
-    print(f"/SETUP.ELF  {len(setup)} bytes")
-    print(f"/NIHONIUM.ELF  {len(program)} bytes")
-    if setup == program:
-        print("端末用 IMG です。ALTOS の app install で本体を登録してください。")
-    else:
-        print("ALTINST2 インストーラーを SETUP.ELF として保持しました。")
+    show_install_steps(destination, program, setup)
+
+
+def show_install_steps(disk, program, setup):
+    # The ALTOS IDE importer assigns 0 to a raw volume and 1 to the first MBR partition.
+    index = 0 if disk.stat().st_size == SECTORS * BLOCK else 1
+    path = str(disk.resolve()).replace("'", "''")
+    print(f"FAT32  {disk.resolve()}")
+    print(f"/NIHONIUM.ELF  {len(program):,} bytes  (上限 {LIMIT:,} bytes)")
     print(f"ELF SHA-256  {hashlib.sha256(program).hexdigest()}")
+    if not index and setup != program:
+        print("/SETUP.ELF は ALTINST2 配布用です。端末では NIHONIUM.ELF を使います。")
+    print("\n1. ALTOS 本体のフォルダーで PowerShell から起動")
+    print(f"python build.py run --safe --volume-image '{path}'")
+    print("\n2. ALTOS に管理者としてサインインし、端末で確認")
+    print("app list")
+    print("登録済みなら通常起動後に app run nihonium を使ってください。")
+    print("未登録なら volumes で FAT32 の番号を確認します。")
+    print("volumes")
+    print(
+        f"FAT32 の番号が {index} と異なる場合は、以下のコマンドの {index} をその番号に置き換えます。"
+    )
+    print(f"volls {index} /")
+    print(f"NIHONIUM.ELF  {len(program)} が見えたら、内蔵ディスクにコピーします。")
+    print(f"volcopy {index} /nihonium.elf /nihonium.elf")
+    print("\n3. Copied to the ALTOS data volume. が出た場合だけ登録")
+    print("app install /nihonium.elf")
+    print("Installed. を確認し、自分でビルドした本体なら承認します。")
+    print("app approve nihonium")
+    print("shutdown -i")
+    print("\n4. PowerShell で python build.py run を実行し、ALTOS の端末で起動")
+    print("app run nihonium")
+    print(
+        "\n手順 2 で同名ファイルのためコピーできなかった場合のみ、別のフォルダーを使います。"
+    )
+    print("mkdir /nh")
+    print(f"volcopy {index} /nh/nihonium.elf /nihonium.elf")
+    print(
+        "コピーに成功した場合だけ app install /nh/nihonium.elf で登録し、手順 3 の承認に進みます。"
+    )
+
+
+def check_input(source):
+    """Read the chosen file without modifying or launching it."""
+    try:
+        program, setup = read_files(source)
+    except SourcesOnly as exc:
+        raise ValueError(
+            f"{source.name} はソースのみの ALTINST2 です。"
+            "直接起動できません。fix_img_windows.cmd でこのファイルと ALTOS の build.py を選んでください。"
+        ) from exc
+    if source.suffix.lower() == ".img":
+        show_install_steps(source, program, setup)
+    else:
+        print(f"ブラウザ本体  {len(program):,} bytes  (上限 {LIMIT:,} bytes)")
+        if setup != program:
+            print("選択したファイルは本体を含む ALTINST2 です。")
+        print(
+            "fix_img_windows.cmd でこのファイルを選び、取り込み用 IMG を作成してください。"
+        )
 
 
 def pick_source():
@@ -403,9 +455,19 @@ def main():
     recovery.add_argument(
         "--app", type=Path, help="local browser ELF to use for a source-only package"
     )
+    recovery.add_argument(
+        "--check",
+        action="store_true",
+        help="inspect a local IMG or ELF and show instructions without writing or launching anything",
+    )
     args = parser.parse_args()
+    if args.check and args.output is not None:
+        parser.error("--check では出力ファイルを指定できません。")
     try:
         source = args.source or pick_source()
+        if args.check:
+            check_input(source)
+            return
         output = args.output or source.with_name(DEFAULT_NAME)
         if (
             not args.output
@@ -429,6 +491,8 @@ def main():
             "ALTOS 用のビルドに失敗しました。上のメッセージを確認してください。"
         )
     except (ValueError, OSError) as exc:
+        if args.check:
+            parser.exit(1, f"確認結果  {exc}\n")
         parser.error(str(exc))
 
 

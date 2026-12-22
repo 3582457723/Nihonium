@@ -44,7 +44,9 @@ SDK の選択、展開漏れ、既存の取り込みディスクの保護、Wind
 
 `tools/setup_image.py` はパーティションテーブルを付けず、セクター 0 から FAT32 を書き出します。ルートの `SETUP.ELF` と `NIHONIUM.ELF` には独立した領域を割り当て、生成後に両ファイルを読み戻して、それぞれの書き込み元と照合します。旧 SDK が作った 65 MiB の MBR 付き IMG からは、ルートの `NIHONIUM.ELF` だけを取り出して新しい IMG を生成します。一般のディスクイメージや他のファイルを変換する機能はありません。
 
-旧 IMG を変換した結果と同じビルドから直接生成した IMG が一致しました。`fsck.fat -n` と `mdir`、`mtype` でも検査しました。QEMU の ALTOS では `volumes` と `volls 0 /` で FAT32 と両ファイル名を確認し、通常版は `SETUP.ELF`、テスト版は `NIHONIUM.ELF` から端末経由でインストールします。検証した開発版には `SETUP.ELF` を自動検出する画面がなく、その画面での処理は未確認です。IMG の形式、旧版からの変換、上書き防止、異常時の処理には 5 件のテストがあります。
+旧 IMG を変換した結果と同じビルドから直接生成した IMG が一致しました。`fsck.fat -n` と `mdir`、`mtype` でも検査しました。`tools/setup_image.py --check` は IMG または ELF を読み取り、サイズと必要な操作を表示します。IMG の形式、旧版からの変換、上書き防止、異常時の処理、読み取り専用の診断には 7 件のテストがあります。
+
+QEMU の ALTOS では、初期状態で IMG を接続し、`volls 0 /` に本体が見えていても、内蔵ディスクにコピーする前の `app install /nihonium.elf` と `runelf /nihonium.elf` はともに `Application unavailable or too large` になることを確認しました。通常版は `NIHONIUM.ELF` を `/nihonium.elf`、テスト版は同一内容の `SETUP.ELF` を `/nh/nihonium.elf` にコピーし、どちらも `app install` 後の登録先が `/PROGFILE/NIHONIUM.ELF` であることを確認します。検証した開発版には `SETUP.ELF` を自動検出する画面がなく、その画面での処理は未確認です。
 
 ### ALTINST2 の判定と復旧
 

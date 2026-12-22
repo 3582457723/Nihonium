@@ -14,6 +14,15 @@ ALTOS の x86-64 ユーザーモードで動作する、**Chromium 156 の部分
 
 QEMU の ALTOS 開発版で、新規ディスクへのインストール、インストール媒体を外した後の再起動、アプリ起動、テストページの表示とリンク移動を確認しました。HTTPS の成功試験には専用のテスト証明書を使いました。[検証条件と制限](docs/PORTING.md)
 
+## 「Application unavailable or too large」と表示された場合
+
+ALTOS は指定したファイルを読み込めないときにも、このメッセージを出します。IMG を接続しても、内蔵ディスクの `/nihonium.elf` には自動でコピーされません。
+
+- **IMG を持っている場合**は [最新版の ZIP](https://github.com/3582457723/Nihonium/archive/refs/heads/feat/altos-native.zip) を展開し、`check_img_windows.cmd` でその IMG を選びます。中のブラウザのサイズと、使う IMG の絶対パスを含むコマンドが表示されます。ファイルの変更や起動は行いません。検査に通れば作り直す必要はありません。
+- **ELF を直接開いている場合**も同じツールで確認できます。通常のアプリの上限は 524,288 バイトです。「ソースのみの ALTINST2」と出たら、下の手順でブラウザ本体をビルドしてください。
+- **`app install` で失敗した場合**は「2. ALTOS で初回インストールする」に従い、`volcopy` が成功してから登録します。
+- **`app run nihonium` で失敗した場合**は、`app list` の登録先と、`cd /progfile` の後に `ls` で表示される `NIHONIUM.ELF` の有無・サイズを確認します。登録済みのアプリを上書きする必要はありません。
+
 ## 「Nihonium の x86-64 ELF を確認できません」と表示された場合
 
 同じ `.elf` 拡張子でも、ブラウザ本体と ALTOS の配布パッケージ（`ALTINST2`）があります。ソース ZIP をそのまま配布用にまとめた場合は、ブラウザのビルドが必要です。ファイル名の変更だけでは起動できません。
@@ -100,22 +109,33 @@ ALTOS 本体のフォルダーで次を実行します。IMG が別のフォル�
 python build.py run --safe --volume-image nihonium-setup.img
 ```
 
-ALTOS に管理者権限のあるアカウントでサインインします。既存データを残す場合はディスクを初期化しないでください。次のコマンドは ALTOS の端末で実行します。
+ALTOS に管理者権限のあるアカウントでサインインします。ディスクの初期化は不要です。ALTOS の端末で `app list` を実行し、`NIHONIUM` が登録済みなら「3. 通常起動する」に進みます。未登録なら取り込み用ディスクを確認します。
 
 ```text
 volumes
 volls 0 /
+```
+
+`volumes` に表示された FAT32 の番号を `volls` と `volcopy` の両方に使います。新 IMG は検証環境で `0`、旧 IMG は `1` です。`volls` に `NIHONIUM.ELF` が表示されたら、次のコマンドで本体をコピーします。最初のパスは内蔵ディスクのコピー先、次のパスは IMG 内のコピー元です。
+
+```text
 volcopy 0 /nihonium.elf /nihonium.elf
+```
+
+**`Copied to the ALTOS data volume.` が出たら**、コピー先を指定して登録します。
+
+```text
 app install /nihonium.elf
+```
+
+`Destination exists or is invalid.` と表示され、内蔵ディスクに同名ファイルがある場合は、空いている別のフォルダーを使えます。例として `mkdir /nh` を実行し、`volcopy 0 /nh/nihonium.elf /nihonium.elf` の成功後に `app install /nh/nihonium.elf` を実行します。
+
+**`Installed.` が出て、本体が自分でビルドした信頼できるものと確認できたら**、実行ファイルのハッシュを承認してシャットダウンします。
+
+```text
 app approve nihonium
 shutdown -i
 ```
-
-`volumes` に表示される FAT32 の番号を確認し、`volls` と `volcopy` の両方で同じ番号を指定します。新しい IMG は検証環境で `0` でした。`volls` の一覧に `SETUP.ELF` と `NIHONIUM.ELF` の両方があることを確認してください。
-
-旧 IMG を変換せずに端末から使う場合も、`volumes` で番号を確認します。例えば番号が `1` なら `volcopy 1 /nihonium.elf /nihonium.elf` でコピーできます。
-
-`app approve` は自分でビルドしたファイルのハッシュを承認する操作です。既に同名アプリがある場合、この新規インストール手順では置き換えません。
 
 ### 3. 通常起動する
 

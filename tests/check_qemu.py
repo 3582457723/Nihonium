@@ -182,8 +182,9 @@ def check(args, tmp):
         [sys.executable, REPO / "tools/setup_image.py", program, tmp / "apps.img"],
         check=True,
     )
-    # Test install from both root entries across the two scenarios.
-    member = "setup" if args.release else "nihonium"
+    # The IMG is separate from the internal filesystem used by app install.
+    member = "nihonium" if args.release else "setup"
+    local = "/nihonium.elf" if args.release else "/nh/nihonium.elf"
     stage_boot(
         tmp / "boot", kernel_path(root / "iso"), root / "iso" / EFI_BOOT_RELATIVE
     )
@@ -201,8 +202,15 @@ def check(args, tmp):
                     ("volumes", b"0  FAT32  read-only"),
                     ("volls 0 /", b"SETUP.ELF  "),
                     (None, b"NIHONIUM.ELF  "),
-                    (f"volcopy 0 /nihonium.elf /{member}.elf", b"Copied to the ALTOS"),
-                    ("app install /nihonium.elf", b"Installed."),
+                    (
+                        "app install /nihonium.elf",
+                        b"Application unavailable or too large",
+                    ),
+                    ("runelf /nihonium.elf", b"Application unavailable or too large"),
+                    *([] if args.release else [("mkdir /nh", b"Directory created.")]),
+                    (f"volcopy 0 {local} /{member}.elf", b"Copied to the ALTOS"),
+                    (f"app install {local}", b"Installed."),
+                    ("app list", b"/PROGFILE/NIHONIUM.ELF"),
                     ("app approve nihonium", b"Executable hash approved"),
                     ("shutdown -i", b"invoking UEFI shutdown"),
                 ]:

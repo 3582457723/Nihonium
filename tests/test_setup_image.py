@@ -229,3 +229,27 @@ class SetupImage(unittest.TestCase):
         path = self.installer([(b"../NIHONIUM.ELF", self.data)])
         with self.assertRaisesRegex(ValueError, "項目"):
             image.package(path, self.disk)
+
+    def test_check_image_matches_volume_layout_and_copy_precedes_install(self):
+        image.package(self.app, self.disk)
+        for disk, index in [(self.disk, 0), (self.legacy(), 1)]:
+            before = disk.stat().st_mtime_ns
+            with contextlib.redirect_stdout(io.StringIO()) as log:
+                image.check_input(disk)
+            self.assertEqual(before, disk.stat().st_mtime_ns)
+            text = log.getvalue()
+            self.assertIn(f"volls {index} /", text)
+            self.assertIn(f"NIHONIUM.ELF  {len(self.data)}", text)
+            self.assertLess(
+                text.index(f"volcopy {index} /nihonium.elf /nihonium.elf"),
+                text.index("app install /nihonium.elf"),
+            )
+            self.assertNotIn("app install /setup.elf", text)
+
+    def test_check_sources_only_never_starts_build(self):
+        path = self.sources()
+        with patch.object(image.subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "fix_img_windows.cmd"):
+                image.check_input(path)
+            run.assert_not_called()
+        self.assertFalse(self.disk.exists())

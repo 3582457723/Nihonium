@@ -223,7 +223,6 @@ def main(argv=None):
             env=env,
             check=True,
         )
-        print(f'python "{altos / "build.py"}" run --safe --volume-image "{disk}"')
 
 
 if __name__ == "__main__":
